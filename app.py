@@ -9,7 +9,7 @@ app = Flask(__name__)
 
 # Настройки
 ANKI_URL = "http://localhost:8765"
-LM_BASE_URL = "http://localhost:8080"
+LM_BASE_URL = "http://localhost:9931"
 LM_URL = f"{LM_BASE_URL}/v1/chat/completions"
 DECK = ''
 EXAMPLE_COUNT = 10
@@ -59,6 +59,27 @@ def llm_request(payload, timeout=300):
     if "choices" not in r or not r["choices"]:
         raise Exception(f"LLM error: unexpected response: {r}")
     return r
+
+def llm_chat(payload, timeout=300, retries=1):
+    """Send a chat completion; if the model returns empty content (e.g. the
+    thinking mode spent the whole token budget), retry once with doubled budget."""
+    for attempt in range(retries + 1):
+        r = llm_request(payload, timeout=timeout)
+        msg = r["choices"][0]["message"]
+        content = (msg.get("content") or "").strip()
+        if content:
+            return r, content
+        if attempt >= retries:
+            reasoning = (msg.get("reasoning_content") or "")
+            usage = r.get("usage", {})
+            raise Exception(
+                "LLM вернула пустой ответ: модель thinking исчерпала лимит токенов "
+                f"(reasoning {len(reasoning)} знаков, ответ {usage.get('completion_tokens', '?')} токенов, "
+                f"finish_reason: {r['choices'][0].get('finish_reason', '?')}). "
+                "Отключите thinking сервером (llama-server: --reasoning off), "
+                "если он вам не нужен."
+            )
+        payload = dict(payload, max_tokens=payload.get("max_tokens", 4096) * 2)
 
 def extract_json(text, required_keys=None):
     """Extract the first valid JSON object from arbitrary LLM text.
@@ -134,56 +155,52 @@ def strip_html(text):
     return text.strip()
 
 def ask_llm_worst_card(cards_info):
-    cards_text = "\n---\n".join(
-        [f"**{i+1}. Front:** {c['front']}\n\n**Back:** {c['back'].replace(chr(10), ' ')}" for i, c in enumerate(cards_info)]
+    cards_text = "\n".join(
+        [f"{i+1}. Front: {c['front']} | Back: {c['back'].replace(chr(10), ' ')}" for i, c in enumerate(cards_info)]
     )
 
     system_prompt = (
         "You are an expert at evaluating Anki flashcard quality for English learners. "
-        "Pay special attention to irregular verbs: the front side shows the base verb, "
-        "and a high-quality card must list the second (past simple) and third (past "
-        "participle) forms on the back side. Cards missing this information on the "
-        "back should be penalized."
+        "Focus on irregular verbs: the front side shows the base verb and a good card's "
+        "back shows its past simple and past participle. Keep analysis short. "
+        "Do NOT list or enumerate verb conjugations or unrelated words."
     )
-    
+
     prompt = f"""You are an expert at evaluating Anki flashcard quality.
 
-Here are {CARDS_TO_SELECT} Anki cards from a deck:
+Here are {CARDS_TO_SELECT} Anki cards from a deck (front / back):
 
 {cards_text}
 
-1. Analyze each card for clarity and relevance of the answer to the question.
- 2. Select the ONE card that is the WORST quality (unclear, wrong, or confusing).
- 3. Provide a reason why it is bad.
+Pick the ONE card that is the WORST quality (unclear, wrong, or confusing)
+and give a short reason why.
 
-Format your response as a JSON object:
+Reply ONLY with a JSON object:
 {{
   "worst_index": <number 1 to {CARDS_TO_SELECT}>,
-  "reason": "<explanation>"
+  "reason": "<short explanation>"
 }}
 """
     
-    r = llm_request(
+    _, content = llm_chat(
         {
             "model": get_model(),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            "chat_template_kwargs": {"enable_thinking": False},
             "temperature": 0.2,
             "response_format": {"type": "json_object"},
-            "max_tokens": 256
+            "max_tokens": 4096
         },
         timeout=300
     )
     
-    content = r["choices"][0]["message"]["content"]
     parsed = extract_json(content, required_keys=["worst_index"])
     if isinstance(parsed, dict):
         return parsed
     if not content.strip():
-        raise Exception("LLM вернула пустой ответ (thinking не отключён?)")
+        raise Exception("LLM вернула пустой ответ (возможно, модель thinking и исчерпала лимит токенов)")
     return {"worst_index": 1, "reason": "LLM failed to format output, defaulting to 1"}
 
 def ask_llm_generate(front, good_examples):
@@ -194,8 +211,9 @@ def ask_llm_generate(front, good_examples):
     system_prompt = (
         "You are an English teacher helping to improve Anki cards for learning English. "
         "The front side contains a word, phrase, or question. If it is an irregular "
-        "verb, the back side must include its second (past simple) and third (past "
-        "participle) forms, along with the translation or explanation."
+        "verb, the back side must include its past simple and past participle along "
+        "with the translation or explanation. Do NOT list or enumerate verb conjugations; "
+        "just write the back for this card."
     )
     
     prompt = f"""
@@ -215,23 +233,21 @@ Rules:
 5. Return ONLY the text of the back side.
 """
     
-    r = llm_request(
+    _, content = llm_chat(
         {
             "model": get_model(),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            "chat_template_kwargs": {"enable_thinking": False},
             "temperature": 0.5,
-            "max_tokens": 1024
+            "max_tokens": 4096
         },
         timeout=300
     )
     
-    content = r["choices"][0]["message"]["content"].strip()
     if not content:
-        raise Exception("LLM вернула пустой ответ (thinking не отключён?)")
+        raise Exception("LLM вернула пустой ответ (возможно, модель thinking и исчерпала лимит токенов)")
     return content
 
 @app.route('/api/models', methods=['GET'])
@@ -286,20 +302,18 @@ Rules:
 5. Do not add any markdown formatting other than bold (**).
 6. Return ONLY the story text, no preamble or explanation."""
 
-    r = llm_request(
+    _, content = llm_chat(
         {
             "model": get_model(),
             "messages": [{"role": "user", "content": prompt}],
-            "chat_template_kwargs": {"enable_thinking": False},
             "temperature": 0.7,
-            "max_tokens": 1500
+            "max_tokens": 4096
         },
         timeout=300
     )
 
-    content = r["choices"][0]["message"]["content"].strip()
     if not content:
-        raise Exception("LLM вернула пустой ответ (thinking не отключён?)")
+        raise Exception("LLM вернула пустой ответ (возможно, модель thinking и исчерпала лимит токенов)")
     return content
 
 
