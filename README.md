@@ -10,6 +10,8 @@ A 3-step workflow:
 2. **Analyze** — AI evaluates them and identifies the weakest card with a reason
 3. **Edit** — AI generates a better answer using the good cards as examples; you review and confirm before syncing back to Anki
 
+There is also an **Image Mode** at `/images`. It does not use an LLM: it randomly selects a card containing an image, copies that image to the clipboard, and replaces it by dragging an image file onto the card. The replacement is stored in Anki media and the note is updated without changing the rest of its HTML.
+
 ## Prerequisites
 
 - Python 3
@@ -59,6 +61,9 @@ The selected LLM model is saved in `settings.json` (auto-created on first run). 
 | `/api/select_worst` | POST | AI evaluates cards, finds the worst |
 | `/api/generate` | POST | Generate improved answer |
 | `/api/update_card` | POST | Save changes back to Anki |
+| `/images` | GET | Random image card mode (no LLM) |
+| `/api/random_image_card` | GET | Select a random card with an image |
+| `/api/update_image_card` | POST | Upload and replace a card image |
 
 ## Tech Stack
 

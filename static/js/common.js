@@ -22,6 +22,7 @@ function applyCardSizing(el, index) {
 function showMessage(text, type) {
     const el = document.getElementById('messageArea');
     el.textContent = text;
+    el.style.display = 'block';
     el.className = 'feedback ' + type;
 }
 
@@ -153,4 +154,23 @@ async function loadDecks(settings) {
     }
 }
 
-document.addEventListener('DOMContentLoaded', loadModels);
+async function loadSettingsAndDecks() {
+    const select = document.getElementById('deckSelect');
+    try {
+        const res = await fetch('/api/settings');
+        const settings = await res.json();
+        if (!res.ok) throw new Error(settings.error);
+        await loadDecks(settings);
+    } catch (err) {
+        select.innerHTML = '<option value="">(ошибка загрузки)</option>';
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    // The image mode deliberately does not contact the LLM server.
+    if (document.getElementById('modelSelect')) {
+        loadModels();
+    } else {
+        loadSettingsAndDecks();
+    }
+});

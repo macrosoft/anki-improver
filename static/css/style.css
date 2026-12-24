@@ -415,6 +415,98 @@ textarea:disabled {
     color: #92400e;
 }
 
+/* Random image mode (no LLM) */
+.mode-subtitle {
+    opacity: 0.75;
+    margin-bottom: 16px;
+    font-size: 14px;
+}
+
+.header-links {
+    margin-top: 12px;
+    display: flex;
+    justify-content: center;
+    gap: 18px;
+    flex-wrap: wrap;
+}
+
+.header-links a {
+    color: rgba(255,255,255,0.75);
+    font-size: 14px;
+}
+
+.header-links a:hover {
+    color: white;
+}
+
+.random-card {
+    max-width: 760px;
+    margin: 24px auto 0;
+    text-align: left;
+}
+
+.image-drop-area {
+    border: 2px dashed transparent;
+    border-radius: 12px;
+    padding: 8px;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.image-drop-area.drag-over {
+    border-color: var(--warning);
+    background: #fffbeb;
+}
+
+.image-drop-area.has-replacement {
+    border-color: var(--success);
+}
+
+.card-image.target-image {
+    outline: 4px solid var(--warning);
+    outline-offset: 4px;
+    cursor: copy;
+}
+
+.card-image.target-image.has-replacement {
+    outline-color: var(--success);
+}
+
+.image-tools {
+    max-width: 760px;
+    margin: 20px auto 0;
+}
+
+.image-instruction {
+    color: white;
+    text-align: center;
+    line-height: 1.5;
+    opacity: 0.85;
+}
+
+.file-picker {
+    display: flex;
+    width: max-content;
+    margin: 18px auto 0;
+}
+
+.file-picker input {
+    display: none;
+}
+
+.image-file-status {
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.9);
+    color: var(--text-main);
+    text-align: center;
+    line-height: 1.5;
+}
+
+.image-file-status:empty {
+    display: none;
+}
+
 /* Responsive */
 /* Story Mode */
 .story-box {
@@ -446,4 +538,6 @@ textarea:disabled {
     .controls { flex-direction: column; width: 100%; }
     .btn { width: 100%; justify-content: center; }
     .step-label { display: none; }
+    .header-links { gap: 10px; }
+    .random-card { margin-top: 16px; }
 }

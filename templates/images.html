@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Anki AI — Картинки{% endblock %}
+{% block header_pre %}
+<h1>🖼 Случайная картинка</h1>
+<p class="mode-subtitle">Без LLM. Рандомная карточка → копирование → drag &amp; drop</p>
+{% endblock %}
+{% block model_selector %}{% endblock %}
+{% block header_nav %}
+<div class="header-links">
+    <a href="/">← Improver</a>
+    <a href="/story">📖 Story Mode</a>
+</div>
+{% endblock %}
+{% block content %}
+<div id="view-images" class="view-section active">
+    <div class="controls">
+        <button type="button" class="btn btn-primary" id="btn-random-image" onclick="loadRandomImageCard()">
+            🎲 Случайная карточка с картинкой
+        </button>
+    </div>
+
+    <p id="images-stats" class="mode-stats">Выберите колоду и нажмите кнопку. LLM не понадобится.</p>
+
+    <div id="random-card" class="card random-card" style="display:none;">
+        <div class="card-header">
+            <span>Случайная карточка</span>
+            <span id="random-card-meta"></span>
+        </div>
+        <div id="image-drop-area" class="image-drop-area">
+            <div id="random-card-preview" class="card-content"></div>
+        </div>
+    </div>
+
+    <div id="image-tools" class="image-tools" style="display:none;">
+        <p class="image-instruction">
+            Жёлтая картинка — цель замены. Перетащите новый файл изображения прямо на неё
+            или на область карточки.
+        </p>
+        <div class="controls">
+            <button type="button" class="btn btn-secondary" id="btn-copy-image" onclick="copyCurrentImage()">
+                📋 Копировать картинку
+            </button>
+            <button type="button" class="btn btn-success" id="btn-save-image" onclick="saveImageReplacement()" disabled>
+                ✓ Заменить в Anki
+            </button>
+            <button type="button" class="btn btn-danger" id="btn-cancel-image" onclick="cancelImageReplacement()" disabled>
+                ↩ Вернуть исходную
+            </button>
+        </div>
+        <label class="btn btn-secondary file-picker">
+            📁 Выбрать файл
+            <input type="file" id="image-file-input" accept=".png,.jpg,.jpeg,.gif,.webp,.avif,.bmp,image/*">
+        </label>
+        <div id="image-file-status" class="image-file-status"></div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/images.js"></script>
+{% endblock %}

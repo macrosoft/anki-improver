@@ -5,10 +5,12 @@ import re
 import json
 import os
 import base64
+import binascii
 import mimetypes
 from html.parser import HTMLParser
 from html import escape as escape_html
 from urllib.parse import quote
+import uuid
 
 # Some Windows Python installations do not register these image types.
 mimetypes.add_type("image/webp", ".webp")
@@ -25,6 +27,17 @@ EXAMPLE_COUNT = 10
 CARDS_TO_SELECT = 10
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 DEFAULT_MODEL = ""
+
+IMAGE_EXTENSIONS = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+}
+MAX_IMAGE_SIZE = 15 * 1024 * 1024
 
 
 def load_settings():
@@ -183,6 +196,26 @@ IMAGE_TAG_RE = re.compile(
     r"<img\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
     re.IGNORECASE
 )
+QUOTED_SRC_ATTR_RE = re.compile(
+    r"(?<![\w-])(\bsrc\s*=\s*)([\"'])(.*?)\2",
+    re.IGNORECASE | re.DOTALL
+)
+UNQUOTED_SRC_ATTR_RE = re.compile(
+    r"(?<![\w-])(\bsrc\s*=\s*)([^\s>]+)",
+    re.IGNORECASE
+)
+
+
+def extract_image_sources(html_text):
+    """Return image sources in their original HTML order."""
+    sources = []
+    for match in IMAGE_TAG_RE.finditer(html_text or ""):
+        parser = ImageSrcParser()
+        parser.feed(match.group(0))
+        parser.close()
+        if parser.sources:
+            sources.append(parser.sources[0])
+    return sources
 
 
 def image_url(src):
@@ -201,7 +234,7 @@ def image_url(src):
     return None
 
 
-def card_preview_html(html_text, strip_tags=False):
+def card_preview_html(html_text, strip_tags=False, highlight_src=None):
     """Build preview HTML while leaving each image at its original position."""
     images = []
 
@@ -209,11 +242,12 @@ def card_preview_html(html_text, strip_tags=False):
         parser = ImageSrcParser()
         parser.feed(match.group(0))
         parser.close()
-        url = image_url(parser.sources[0] if parser.sources else "")
+        src = parser.sources[0] if parser.sources else ""
+        url = image_url(src)
         if not url:
             return ""
         token = f"ANKI_IMAGE_TOKEN_{len(images)}_9F27C1"
-        images.append((token, url))
+        images.append((token, url, src))
         return token
 
     prepared = IMAGE_TAG_RE.sub(replace_image, html_text or "")
@@ -224,13 +258,76 @@ def card_preview_html(html_text, strip_tags=False):
         # restore only the sanitized image tags after escaping the text.
         prepared = escape_html(prepared).replace("\n", "<br>")
 
-    for token, url in images:
+    for token, url, src in images:
+        classes = "card-image target-image" if highlight_src is not None and src == highlight_src else "card-image"
         image = (
-            f'<img class="card-image" src="{escape_html(url, quote=True)}" '
+            f'<img class="{classes}" src="{escape_html(url, quote=True)}" '
             'alt="Изображение карточки" loading="lazy">'
         )
         prepared = prepared.replace(token, image)
     return prepared
+
+
+def replace_image_source(html_text, old_src, new_src):
+    """Replace one image source without changing the rest of the note HTML."""
+    if not old_src:
+        return None
+
+    for match in IMAGE_TAG_RE.finditer(html_text or ""):
+        parser = ImageSrcParser()
+        parser.feed(match.group(0))
+        parser.close()
+        if not parser.sources or parser.sources[0] != old_src:
+            continue
+
+        tag = match.group(0)
+        escaped_src = escape_html(new_src, quote=True)
+        new_tag, count = QUOTED_SRC_ATTR_RE.subn(
+            lambda m: f"{m.group(1)}{m.group(2)}{escaped_src}{m.group(2)}",
+            tag,
+            count=1
+        )
+        if not count:
+            new_tag, count = UNQUOTED_SRC_ATTR_RE.subn(
+                lambda m: f"{m.group(1)}{escaped_src}",
+                tag,
+                count=1
+            )
+        if count:
+            return html_text[:match.start()] + new_tag + html_text[match.end():]
+    return None
+
+
+def decode_image_upload(filename, data):
+    """Validate a browser upload and return its bytes and safe extension."""
+    if not isinstance(filename, str) or not isinstance(data, str):
+        raise ValueError("Некорректные данные изображения")
+
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in IMAGE_EXTENSIONS:
+        raise ValueError("Поддерживаются PNG, JPG, GIF, WebP, AVIF и BMP")
+
+    declared_mime = None
+    payload = data
+    if data.startswith("data:"):
+        try:
+            header, payload = data.split(",", 1)
+        except ValueError:
+            raise ValueError("Некорректная data URL изображения")
+        declared_mime = header[5:].split(";", 1)[0].lower()
+        if not declared_mime.startswith("image/"):
+            raise ValueError("Можно загружать только изображения")
+
+    try:
+        image_bytes = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("Не удалось прочитать данные изображения")
+
+    if not image_bytes:
+        raise ValueError("Файл изображения пуст")
+    if len(image_bytes) > MAX_IMAGE_SIZE:
+        raise ValueError("Размер изображения не должен превышать 15 МБ")
+    return image_bytes, extension
 
 
 def ask_llm_worst_card(cards_info):
@@ -423,6 +520,11 @@ def story():
     return render_template('story.html')
 
 
+@app.route('/images')
+def images():
+    return render_template('images.html')
+
+
 @app.route('/api/story_cards', methods=['POST'])
 def story_cards_api():
     try:
@@ -555,6 +657,106 @@ def generate_api():
         return jsonify({"new_back": new_back})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+@app.route('/api/random_image_card', methods=['GET'])
+def random_image_card_api():
+    try:
+        settings = load_settings()
+        selected_deck = settings.get("deck", DECK)
+        note_ids = anki("findNotes", query=f'deck:"{selected_deck}"')
+        if not note_ids:
+            return jsonify({"error": "В выбранной колоде нет карточек"}), 404
+
+        # Keep notes grouped so every note with an image has the same chance
+        # of being selected, regardless of how many images it contains.
+        image_notes = []
+        for start in range(0, len(note_ids), 500):
+            notes = anki("notesInfo", notes=note_ids[start:start + 500]) or []
+            for note in notes:
+                images = []
+                fields = note.get("fields", {})
+                for field_name, field in fields.items():
+                    raw = field.get("value", "") if isinstance(field, dict) else ""
+                    for src in extract_image_sources(raw):
+                        url = image_url(src)
+                        if url:
+                            images.append((field_name, raw, src, url))
+                if images:
+                    image_notes.append((note, images))
+
+        if not image_notes:
+            return jsonify({"error": "В этой колоде нет карточек с картинками"}), 404
+
+        note, images = random.choice(image_notes)
+        field_name, raw, src, url = random.choice(images)
+        return jsonify({
+            "card": {
+                "id": note["noteId"],
+                "field": field_name,
+                "image_src": src,
+                "image_url": url,
+                "preview": card_preview_html(raw, highlight_src=src),
+            },
+            "total": len(image_notes)
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/update_image_card', methods=['POST'])
+def update_image_card_api():
+    try:
+        data = request.json or {}
+        target_id = data.get("note_id")
+        field_name = data.get("field")
+        old_src = data.get("old_src")
+        filename = data.get("filename")
+        encoded = data.get("data")
+
+        if not all([target_id, field_name, old_src, filename, encoded]):
+            return jsonify({"error": "Неполные данные для замены картинки"}), 400
+
+        try:
+            image_bytes, extension = decode_image_upload(filename, encoded)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+        notes = anki("notesInfo", notes=[target_id]) or []
+        if not notes:
+            return jsonify({"error": "Карточка не найдена в Anki"}), 404
+
+        fields = notes[0].get("fields", {})
+        if field_name not in fields:
+            return jsonify({"error": "Поле карточки не найдено"}), 400
+        raw = fields[field_name].get("value", "")
+        if old_src not in extract_image_sources(raw):
+            return jsonify({"error": "Исходная картинка уже изменена. Выберите другую карточку."}), 400
+
+        # Use a server-generated name to avoid path traversal and collisions.
+        media_filename = f"anki_random_{uuid.uuid4().hex}{extension}"
+        anki(
+            "storeMediaFile",
+            filename=media_filename,
+            data=base64.b64encode(image_bytes).decode("ascii")
+        )
+        new_raw = replace_image_source(raw, old_src, media_filename)
+        if new_raw is None:
+            raise Exception("Не удалось заменить картинку в HTML карточки")
+
+        anki("updateNoteFields", note={
+            "id": target_id,
+            "fields": {field_name: new_raw}
+        })
+
+        return jsonify({
+            "success": True,
+            "filename": media_filename,
+            "image_url": image_url(media_filename),
+            "preview": card_preview_html(new_raw, highlight_src=media_filename)
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 
 @app.route('/api/update_card', methods=['POST'])
 def update_card_api():
