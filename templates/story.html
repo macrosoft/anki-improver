@@ -82,7 +82,7 @@ async function selectCards() {
                         <span>#${i + 1}</span>
                         <span>${escapeHTML(card.back).substring(0, 60)}${card.back.length > 60 ? '...' : ''}</span>
                     </div>
-                    <div class="card-content card-front">${escapeHTML(card.front)}</div>
+                    <div class="card-content card-front">${card.front_preview !== undefined ? card.front_preview : escapeHTML(card.front)}</div>
                 </div>
             `).join('') +
         '</div>';

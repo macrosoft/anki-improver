@@ -31,10 +31,14 @@ function goToStage(num) {
 }
 
 function createCardHTML(card, index, isBad = false) {
+    const front = card.front_preview !== undefined ? card.front_preview : (card.front || '');
+    const back = card.back_preview !== undefined
+        ? card.back_preview
+        : escapeHTML(card.back || '').replace(/\n/g, '<br>');
     return `
         <div class="${isBad ? 'reason-header' : ''}" style="font-size: 0.8em; color: #888; margin-bottom:5px;">#${index + 1}</div>
-        <div class="card-content card-front">${card.front}</div>
-        <div class="card-content card-back">${escapeHTML(card.back).replace(/\n/g, '<br>')}</div>
+        <div class="card-content card-front">${front}</div>
+        <div class="card-content card-back">${back}</div>
     `;
 }
 
@@ -136,7 +140,9 @@ async function selectWorst() {
 async function generateBack() {
     setLoading('btn-generate', true, '🤖 Сгенерировать ответ', 'Генерация...');
 
-    document.getElementById('editor-front').innerHTML = appState.badCard.front;
+    document.getElementById('editor-front').innerHTML = appState.badCard.front_preview !== undefined
+        ? appState.badCard.front_preview
+        : appState.badCard.front;
     document.getElementById('editor-back').value = '';
     document.getElementById('editor-back').disabled = true;
 

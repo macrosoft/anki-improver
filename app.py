@@ -1,9 +1,18 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, Response
 import requests
 import random
 import re
 import json
 import os
+import base64
+import mimetypes
+from html.parser import HTMLParser
+from html import escape as escape_html
+from urllib.parse import quote
+
+# Some Windows Python installations do not register these image types.
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/avif", ".avif")
 
 app = Flask(__name__)
 
@@ -154,6 +163,76 @@ def strip_html(text):
     text = re.sub(r"\n{2,}", "\n", text)
     return text.strip()
 
+class ImageSrcParser(HTMLParser):
+    """Collect image sources without trusting the rest of the card HTML."""
+
+    def __init__(self):
+        super().__init__()
+        self.sources = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "img":
+            return
+        for name, value in attrs:
+            if name.lower() == "src" and value:
+                self.sources.append(value.strip())
+                break
+
+
+IMAGE_TAG_RE = re.compile(
+    r"<img\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
+    re.IGNORECASE
+)
+
+
+def image_url(src):
+    """Convert an image source to a URL that the browser can display."""
+    if not src:
+        return None
+    if re.match(r"^https?://", src, re.IGNORECASE):
+        return src
+    if src.lower().startswith("data:image/"):
+        return src
+    if src.startswith("//"):
+        return "https:" + src
+    if not re.match(r"^[a-z][a-z0-9+.-]*:", src, re.IGNORECASE):
+        # Anki media files are addressed by filename, not by local path.
+        return "/api/media/" + quote(src, safe="")
+    return None
+
+
+def card_preview_html(html_text, strip_tags=False):
+    """Build preview HTML while leaving each image at its original position."""
+    images = []
+
+    def replace_image(match):
+        parser = ImageSrcParser()
+        parser.feed(match.group(0))
+        parser.close()
+        url = image_url(parser.sources[0] if parser.sources else "")
+        if not url:
+            return ""
+        token = f"ANKI_IMAGE_TOKEN_{len(images)}_9F27C1"
+        images.append((token, url))
+        return token
+
+    prepared = IMAGE_TAG_RE.sub(replace_image, html_text or "")
+    if strip_tags:
+        prepared = strip_html(prepared)
+    else:
+        # Match the existing Back preview: show other HTML as text, but
+        # restore only the sanitized image tags after escaping the text.
+        prepared = escape_html(prepared).replace("\n", "<br>")
+
+    for token, url in images:
+        image = (
+            f'<img class="card-image" src="{escape_html(url, quote=True)}" '
+            'alt="Изображение карточки" loading="lazy">'
+        )
+        prepared = prepared.replace(token, image)
+    return prepared
+
+
 def ask_llm_worst_card(cards_info):
     cards_text = "\n".join(
         [f"{i+1}. Front: {c['front']} | Back: {c['back'].replace(chr(10), ' ')}" for i, c in enumerate(cards_info)]
@@ -270,6 +349,23 @@ def decks_api():
         return jsonify({"error": str(e), "decks": []}), 500
 
 
+@app.route('/api/media/<path:filename>', methods=['GET'])
+def media_api(filename):
+    try:
+        mime_type, _ = mimetypes.guess_type(filename)
+        if not mime_type or not mime_type.startswith("image/"):
+            return jsonify({"error": "Можно запрашивать только изображения"}), 400
+
+        # retrieveMediaFile is available in the Anki Connector versions
+        # supported by this app and works with the active Anki profile.
+        encoded = anki("retrieveMediaFile", filename=filename)
+        if not encoded:
+            return jsonify({"error": "Медиафайл не найден"}), 404
+        return Response(base64.b64decode(encoded), mimetype=mime_type)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route('/api/settings', methods=['GET', 'POST'])
 def settings_api():
     if request.method == 'GET':
@@ -354,7 +450,9 @@ def story_cards_api():
             cards.append({
                 "id": note["noteId"],
                 "front": strip_html(front_raw),
-                "back": strip_html(back_raw)
+                "back": strip_html(back_raw),
+                "front_preview": card_preview_html(front_raw, strip_tags=True),
+                "back_preview": card_preview_html(back_raw, strip_tags=True)
             })
 
         random.shuffle(cards)
@@ -400,7 +498,9 @@ def select_cards_api():
             cards.append({
                 "id": note["noteId"],
                 "front": strip_html(front_raw),
-                "back": back_raw
+                "back": back_raw,
+                "front_preview": card_preview_html(front_raw, strip_tags=True),
+                "back_preview": card_preview_html(back_raw)
             })
         
         return jsonify({
